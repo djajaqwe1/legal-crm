@@ -14,7 +14,8 @@
     "prisma:seed": "tsx prisma/seed.ts",
     "qa:local": "node scripts/jarvis-routing-unit.mjs",
     "qa:prod": "node scripts/prod-smoke-test.mjs",
-    "qa:contracts": "tsx scripts/contract-finance-unit.ts"
+    "qa:contracts": "tsx scripts/contract-finance-unit.ts",
+    "vercel-build": "node scripts/vercel-migrate.mjs && next build --webpack"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",
