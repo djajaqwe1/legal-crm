@@ -150,8 +150,17 @@ model Contract {
   status       ContractStatus @default(DRAFT)
   clientId     String?
   legalCaseId  String?
+  /// Сумма договора в теңге (целое число)
+  amount       Int?
+  /// Дата подписания
+  signedAt     DateTime?
+  /// Предмет договора (кратко)
+  subject      String?
+  notes        String?
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
+  stages       ContractPaymentStage[]
+  payments     PaymentTransaction[]
   client       Client?        @relation(fields: [clientId], references: [id], onDelete: SetNull)
   legalCase    LegalCase?     @relation(fields: [legalCaseId], references: [id], onDelete: SetNull)
   workspace    Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
@@ -257,21 +266,54 @@ model JarvisMessage {
 
 /// Платежи: Rekassa, 1С, ручной ввод
 model PaymentTransaction {
-  id          String     @id @default(cuid())
-  workspaceId String
-  legalCaseId String?
-  clientId    String?
-  amount      Float
-  currency    String     @default("KZT")
-  source      String
-  externalId  String?
-  paidAt      DateTime   @default(now())
-  description String?
-  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
-  legalCase   LegalCase? @relation(fields: [legalCaseId], references: [id], onDelete: SetNull)
-  client      Client?    @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  id            String        @id @default(cuid())
+  workspaceId   String
+  legalCaseId   String?
+  clientId      String?
+  contractId    String?
+  amount        Float
+  currency      String        @default("KZT")
+  /// Канал: bank (БЦК), rekassa, kaspi, import и т.п.
+  source        String
+  method        PaymentMethod @default(BANK)
+  /// Номер фискального чека (reKassa) или платежного поручения
+  receiptNumber String?
+  externalId    String?
+  paidAt        DateTime      @default(now())
+  description   String?
+  workspace     Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  legalCase     LegalCase?    @relation(fields: [legalCaseId], references: [id], onDelete: SetNull)
+  client        Client?       @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  contract      Contract?     @relation(fields: [contractId], references: [id], onDelete: SetNull)
 
+  /// Защита от повторного импорта одного и того же чека/платежа
+  @@unique([workspaceId, source, externalId])
   @@index([workspaceId, paidAt])
   @@index([legalCaseId])
   @@index([clientId])
+  @@index([contractId])
+}
+
+/// Этап оплаты по договору (график платежей)
+model ContractPaymentStage {
+  id         String    @id @default(cuid())
+  contractId String
+  title      String
+  dueDate    DateTime?
+  /// Сумма этапа в теңге
+  amount     Int
+  createdAt  DateTime  @default(now())
+  contract   Contract  @relation(fields: [contractId], references: [id], onDelete: Cascade)
+
+  @@index([contractId])
+}
+
+enum PaymentMethod {
+  /// Безналичный перевод на счет ТОО
+  BANK
+  /// Наличные с чеком reKassa
+  CASH
+  KASPI
+  CARD
+  OTHER
 }

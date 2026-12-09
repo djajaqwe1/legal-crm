@@ -1,15 +1,27 @@
 import { NextResponse } from "next/server";
-import { ContractStatus } from "@/lib/generated-client";
 import { prisma } from "@/lib/prisma";
 import { resolveWorkspaceId } from "@/lib/workspace-scope";
+import { createContract, type ContractDraft } from "@/lib/contracts/repository";
+import { validateContractInput } from "@/lib/contracts/validate";
+import { contractErrorResponse } from "@/lib/contracts/http";
 
-type ContractInput = {
-  number: string;
-  counterparty: string;
-  type?: string;
-  clientId?: string;
-  bin_iin?: string;
-};
+/** Проверяет, что клиент и дело принадлежат этой практике и дело относится к этому клиенту */
+async function checkLinks(wid: string, draft: ContractDraft): Promise<string | null> {
+  if (draft.clientId) {
+    const client = await prisma.client.findFirst({ where: { id: draft.clientId, workspaceId: wid }, select: { id: true } });
+    if (!client) return "Клиент не найден";
+  }
+  if (draft.legalCaseId) {
+    const legalCase = await prisma.legalCase.findFirst({
+      where: { id: draft.legalCaseId, workspaceId: wid },
+      select: { clientId: true },
+    });
+    if (!legalCase) return "Дело не найдено";
+    if (draft.clientId && legalCase.clientId !== draft.clientId) return "Дело относится к другому клиенту";
+    draft.clientId = draft.clientId || legalCase.clientId;
+  }
+  return null;
+}
 
 export async function POST(request: Request) {
   try {
@@ -18,60 +30,37 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Workspace not configured." }, { status: 503 });
     }
 
-    const body = await request.json();
-
-    // Support both single contract and array of contracts
-    const items: ContractInput[] = Array.isArray(body) ? body : [body];
-
+    const body: unknown = await request.json();
+    // Один договор или список договоров
+    const items = Array.isArray(body) ? body : [body];
     if (items.length === 0) {
       return NextResponse.json({ error: "No contracts provided" }, { status: 400 });
     }
 
-    for (const item of items) {
-      if (!item.number || !item.counterparty) {
-        return NextResponse.json(
-          { error: "number and counterparty are required for each contract" },
-          { status: 400 },
-        );
+    const drafts: ContractDraft[] = [];
+    for (const [i, item] of items.entries()) {
+      const parsed = validateContractInput(item);
+      if (!parsed.ok) {
+        const prefix = items.length > 1 ? `Договор ${i + 1}: ` : "";
+        return NextResponse.json({ error: prefix + parsed.error }, { status: 400 });
       }
+      const linkError = await checkLinks(wid, parsed.value);
+      if (linkError) return NextResponse.json({ error: linkError }, { status: 400 });
+      drafts.push(parsed.value);
     }
 
-    if (items.length === 1) {
-      const { number, counterparty, type, clientId, bin_iin } = items[0];
-      const contract = await prisma.contract.create({
-        data: {
-          workspaceId: wid,
-          number,
-          counterparty,
-          type: type ?? "—",
-          clientId: clientId || null,
-          bin_iin,
-          status: ContractStatus.DRAFT,
-        },
-      });
+    if (drafts.length === 1) {
+      const contract = await createContract(wid, drafts[0]);
       return NextResponse.json(contract, { status: 201 });
     }
 
-    // Bulk creation
-    const created = await prisma.$transaction(
-      items.map(({ number, counterparty, type, clientId, bin_iin }) =>
-        prisma.contract.create({
-          data: {
-            workspaceId: wid,
-            number,
-            counterparty,
-            type: type ?? "—",
-            clientId: clientId || null,
-            bin_iin,
-            status: ContractStatus.DRAFT,
-          },
-        }),
-      ),
-    );
-
+    const created = await prisma.$transaction(async () => {
+      const out = [];
+      for (const d of drafts) out.push(await createContract(wid, d));
+      return out;
+    });
     return NextResponse.json({ created: created.length, contracts: created }, { status: 201 });
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : "Unknown error";
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return contractErrorResponse(error);
   }
 }
