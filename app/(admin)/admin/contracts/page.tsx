@@ -2,7 +2,9 @@ import React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CrmShell } from "@/components/crm/shell";
-import { getContracts, getClients } from "@/lib/crm-repository";
+import { getClients } from "@/lib/crm-repository";
+import { getCaseOptions, getContractsWithFinance } from "@/lib/contracts/repository";
+import { formatTenge } from "@/lib/contracts/finance";
 import { CreateContractDialog } from "@/components/crm/create-contract-dialog";
 import {
   FileText as FileIcon,
@@ -54,15 +56,18 @@ export default async function ContractsPage({ searchParams }: PageProps) {
   const { q, status: statusFilter } = await searchParams;
   const query = (q ?? "").trim().toLowerCase();
 
-  const [allContracts, clients] = await Promise.all([getContracts(), getClients()]);
+  const [allContracts, clients, caseOptions] = await Promise.all([getContractsWithFinance(), getClients(), getCaseOptions()]);
 
   const contracts = allContracts.filter(c => {
     const matchesQuery = !query ||
       c.number.toLowerCase().includes(query) ||
       c.counterparty.toLowerCase().includes(query) ||
       (c.bin_iin ?? "").toLowerCase().includes(query) ||
-      c.type.toLowerCase().includes(query);
-    const matchesStatus = !statusFilter || c.status === statusFilter;
+      c.type.toLowerCase().includes(query) ||
+      (c.client?.name ?? "").toLowerCase().includes(query) ||
+      (c.legalCase?.code ?? "").toLowerCase().includes(query);
+    const matchesStatus = !statusFilter ||
+      (statusFilter === "DEBT" ? (c.finance.debt ?? 0) > 0 : statusFilter === "OVERDUE" ? c.finance.overdue > 0 : c.status === statusFilter);
     return matchesQuery && matchesStatus;
   });
 
@@ -88,7 +93,7 @@ export default async function ContractsPage({ searchParams }: PageProps) {
             <h2 className="text-3xl font-bold tracking-tight text-zinc-900 dark:text-zinc-100">Реестр договоров</h2>
             <p className="text-sm text-zinc-500">Система управления жизненным циклом (CLM)</p>
           </div>
-          <CreateContractDialog clients={clients} />
+          <CreateContractDialog clients={clients} cases={caseOptions} />
         </div>
       </header>
 
@@ -112,6 +117,8 @@ export default async function ContractsPage({ searchParams }: PageProps) {
           {Object.entries(STATUS_LABELS).map(([val, label]) => (
             <option key={val} value={val}>{label}</option>
           ))}
+          <option value="DEBT">С долгом</option>
+          <option value="OVERDUE">С просрочкой оплаты</option>
         </select>
         <Button type="submit" variant="secondary" className="gap-2 bg-white dark:bg-zinc-900 shrink-0">
           <Search className="h-4 w-4" />
@@ -129,17 +136,17 @@ export default async function ContractsPage({ searchParams }: PageProps) {
       {hasFilter && (
         <p className="text-sm text-zinc-500 mb-4">
           Найдено договоров: <strong className="text-zinc-900 dark:text-zinc-100">{contracts.length}</strong>
-          {statusFilter && <> · статус: <strong>{STATUS_LABELS[statusFilter] ?? statusFilter}</strong></>}
+          {statusFilter && <> · фильтр: <strong>{STATUS_LABELS[statusFilter] ?? (statusFilter === "DEBT" ? "С долгом" : statusFilter === "OVERDUE" ? "С просрочкой оплаты" : statusFilter)}</strong></>}
         </p>
       )}
 
       {/* Stats cards — always show totals, not filtered */}
       <div className="grid gap-4 md:grid-cols-4 mb-6">
         {[
-          { label: "Всего договоров", value: allContracts.length, color: "text-zinc-900 dark:text-zinc-100" },
-          { label: "Действующих", value: allContracts.filter(c => c.status === "SIGNED").length, color: "text-green-600" },
-          { label: "Требуют внимания", value: allContracts.filter(c => c.status === "EXPIRING").length, color: "text-amber-600" },
-          { label: "На согласовании", value: allContracts.filter(c => c.status === "NEGOTIATION").length, color: "text-blue-600" },
+          { label: `Договоров: ${allContracts.length}, сумма`, value: formatTenge(allContracts.reduce((s, c) => s + (c.finance.total ?? 0), 0)), color: "text-zinc-900 dark:text-zinc-100" },
+          { label: "Получено", value: formatTenge(allContracts.reduce((s, c) => s + c.finance.paid, 0)), color: "text-green-600" },
+          { label: "Долг клиентов", value: formatTenge(allContracts.reduce((s, c) => s + (c.finance.debt ?? 0), 0)), color: "text-amber-600" },
+          { label: "Из них просрочено", value: formatTenge(allContracts.reduce((s, c) => s + c.finance.overdue, 0)), color: "text-red-600" },
         ].map(stat => (
           <Card key={stat.label} className="border-zinc-200 dark:border-zinc-800 shadow-none dark:bg-zinc-900">
             <CardContent className="pt-6">
@@ -162,7 +169,9 @@ export default async function ContractsPage({ searchParams }: PageProps) {
               <TableRow>
                 <TableHead>Номер</TableHead>
                 <TableHead>Контрагент / БИН</TableHead>
-                <TableHead className="hidden md:table-cell">Тип</TableHead>
+                <TableHead className="hidden md:table-cell">Дело</TableHead>
+                <TableHead className="text-right">Сумма / оплачено</TableHead>
+                <TableHead className="text-right">Долг</TableHead>
                 <TableHead>Статус</TableHead>
                 <TableHead className="hidden lg:table-cell">Срок действия</TableHead>
                 <TableHead className="text-right">Действия</TableHead>
@@ -171,7 +180,7 @@ export default async function ContractsPage({ searchParams }: PageProps) {
             <TableBody>
               {contracts.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="h-32 text-center text-zinc-500 italic">
+                  <TableCell colSpan={8} className="h-32 text-center text-zinc-500 italic">
                     {hasFilter
                       ? "По вашему запросу договоры не найдены. Попробуйте изменить фильтры."
                       : "Договоров пока нет. Нажмите «Новый договор», чтобы добавить."}
@@ -183,17 +192,32 @@ export default async function ContractsPage({ searchParams }: PageProps) {
                   const Icon = config.icon;
                   return (
                     <TableRow key={contract.id} className="hover:bg-zinc-50/50 dark:hover:bg-zinc-800/30 transition-colors">
-                      <TableCell className="font-mono text-sm font-medium">{contract.number}</TableCell>
+                      <TableCell className="font-mono text-sm font-medium">
+                        <Link href={`/admin/contracts/${contract.id}`} className="underline-offset-2 hover:underline">{contract.number}</Link>
+                      </TableCell>
                       <TableCell>
                         <div className="flex flex-col">
                           <span className="font-medium text-sm">{contract.counterparty}</span>
                           {contract.bin_iin && (
                             <span className="text-xs text-zinc-400">{contract.bin_iin}</span>
                           )}
+                          {contract.client && contract.client.name !== contract.counterparty && (
+                            <span className="text-xs text-zinc-400">Клиент: {contract.client.name}</span>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell className="hidden md:table-cell text-sm text-zinc-600 dark:text-zinc-300">
-                        {contract.type}
+                        {contract.legalCase ? (
+                          <Link href={`/admin/cases/${contract.legalCase.id}`} className="hover:underline">{contract.legalCase.code}</Link>
+                        ) : <span className="text-zinc-400">{contract.type}</span>}
+                      </TableCell>
+                      <TableCell className="text-right text-sm whitespace-nowrap">
+                        <div>{formatTenge(contract.finance.total)}</div>
+                        <div className="text-xs text-green-600">{formatTenge(contract.finance.paid)}</div>
+                      </TableCell>
+                      <TableCell className={`text-right text-sm whitespace-nowrap font-medium ${contract.finance.overdue > 0 ? "text-red-600" : (contract.finance.debt ?? 0) > 0 ? "text-amber-600" : "text-zinc-400"}`}>
+                        {formatTenge(contract.finance.debt)}
+                        {contract.finance.overdue > 0 && <div className="text-[10px] font-normal">просрочено {formatTenge(contract.finance.overdue)}</div>}
                       </TableCell>
                       <TableCell>
                         <Badge className={`${config.color} flex w-fit items-center gap-1 border-0 shadow-none text-[10px] font-bold uppercase tracking-wider px-2 py-0.5`}>
@@ -202,7 +226,7 @@ export default async function ContractsPage({ searchParams }: PageProps) {
                         </Badge>
                       </TableCell>
                       <TableCell className="hidden lg:table-cell text-xs text-zinc-500">
-                        {contract.startDate.toLocaleDateString("ru-RU")}
+                        {(contract.signedAt ?? contract.startDate).toLocaleDateString("ru-RU")}
                         {" — "}
                         {contract.endDate ? contract.endDate.toLocaleDateString("ru-RU") : "Бессрочно"}
                       </TableCell>

@@ -1,4 +1,12 @@
 import { prisma } from "@/lib/prisma";
+import { PaymentMethod } from "@/lib/generated-client";
+
+function methodFromSource(source: string): PaymentMethod {
+  if (source.includes("rekassa") || source.includes("cash") || source.includes("нал")) return PaymentMethod.CASH;
+  if (source.includes("kaspi")) return PaymentMethod.KASPI;
+  if (source.includes("card") || source.includes("карт")) return PaymentMethod.CARD;
+  return PaymentMethod.BANK;
+}
 
 export type PaymentImportRow = {
   amount: number;
@@ -14,7 +22,10 @@ export type PaymentImportResult = {
   errors: string[];
 };
 
-/** Парсит CSV: amount;date;source;caseCode;description (разделитель , или ;) */
+/**
+ * Парсит CSV: amount;date;source;caseCode;description (разделитель , или ;).
+ * В колонке caseCode можно указать код дела или номер договора.
+ */
 export function parsePaymentsCsv(text: string): { rows: PaymentImportRow[]; errors: string[] } {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const errors: string[] = [];
@@ -69,19 +80,30 @@ export async function importPayments(
     try {
       let legalCaseId: string | undefined;
       let clientId: string | undefined;
+      let contractId: string | undefined;
 
       if (row.caseCode) {
         const legalCase = await prisma.legalCase.findFirst({
           where: { workspaceId, code: { equals: row.caseCode, mode: "insensitive" } },
           select: { id: true, clientId: true },
         });
-        if (!legalCase) {
-          errors.push(`${row.caseCode}: дело не найдено`);
-          skipped++;
-          continue;
+        if (legalCase) {
+          legalCaseId = legalCase.id;
+          clientId = legalCase.clientId;
+        } else {
+          const contract = await prisma.contract.findFirst({
+            where: { workspaceId, number: { equals: row.caseCode, mode: "insensitive" } },
+            select: { id: true, clientId: true, legalCaseId: true },
+          });
+          if (!contract) {
+            errors.push(`${row.caseCode}: не найдено ни дело, ни договор`);
+            skipped++;
+            continue;
+          }
+          contractId = contract.id;
+          clientId = contract.clientId ?? undefined;
+          legalCaseId = contract.legalCaseId ?? undefined;
         }
-        legalCaseId = legalCase.id;
-        clientId = legalCase.clientId;
       }
 
       await prisma.paymentTransaction.create({
@@ -89,21 +111,24 @@ export async function importPayments(
           workspaceId,
           legalCaseId: legalCaseId ?? null,
           clientId: clientId ?? null,
+          contractId: contractId ?? null,
           amount: row.amount,
           source: row.source,
+          method: methodFromSource(row.source),
           paidAt: row.paidAt,
           description: row.description,
         },
       });
 
       if (legalCaseId) {
-        const current = await prisma.legalCase.findUnique({
-          where: { id: legalCaseId },
-          select: { paidAmount: true },
+        // Пересчет по журналу платежей, а не прибавление: повторный импорт не задваивает сумму дела
+        const agg = await prisma.paymentTransaction.aggregate({
+          where: { legalCaseId },
+          _sum: { amount: true },
         });
         await prisma.legalCase.update({
           where: { id: legalCaseId },
-          data: { paidAmount: (current?.paidAmount ?? 0) + row.amount },
+          data: { paidAmount: agg._sum.amount ?? 0 },
         });
       }
 

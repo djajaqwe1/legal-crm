@@ -13,7 +13,8 @@
     "prisma:migrate:dev": "prisma migrate dev",
     "prisma:seed": "tsx prisma/seed.ts",
     "qa:local": "node scripts/jarvis-routing-unit.mjs",
-    "qa:prod": "node scripts/prod-smoke-test.mjs"
+    "qa:prod": "node scripts/prod-smoke-test.mjs",
+    "qa:contracts": "tsx scripts/contract-finance-unit.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",
